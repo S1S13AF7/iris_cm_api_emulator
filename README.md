@@ -1,8 +1,6 @@
 # Эмулятор сигналов Iris CM Callback API
 
-![PyPI](https://img.shields.io/pypi/v/iris-cm-api)
-![PyPI - Python Version](https://img.shields.io/pypi/pyversions/iris-cm-api)
-![GitHub](https://img.shields.io/github/license/lordralinc/iris_cm_api_emulator)
+
 
 # Установка 
 
@@ -11,7 +9,7 @@
 # Создаем папку, открываем в этой папке командную строку (shift + ПКМ)
 py -m venv env
 env\Scripts\activate.bat
-pip install https://github.com/timoniq/vkbottle/archive/master.zip
+pip install https://github.com/vkbottle/vkbottle/archive/refs/heads/v3.x.zip
 pip install https://github.com/S1S13AF7/iris_cm_api_emulator/archive/master.zip
 ```
 
@@ -29,7 +27,7 @@ py -m iris_cm_api
 ```shell
 # Открываем в созданной папке командную строку (shift + ПКМ)
 env\Scripts\activate.bat
-pip install https://github.com/timoniq/vkbottle/archive/master.zip --upgrade
+pip install https://github.com/vkbottle/vkbottle/archive/refs/heads/v3.x.zip --upgrade
 pip install https://github.com/S1S13AF7/iris_cm_api_emulator/archive/master.zip --upgrade
 ```
 
