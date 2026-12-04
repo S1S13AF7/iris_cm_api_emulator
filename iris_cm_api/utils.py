@@ -17,12 +17,28 @@ from iris_cm_api.models import Chat
 DEFAULT_JSON_CONF = {
     "proxy_url": "http://127.0.0.1:18080",
     "use_proxy": True,
+    "db_sqlite3": True,
+    "db_pymysql": True,
+    "mysql": {
+        "host": "localhost",
+        "user": "root",
+        "password": "",
+        "db": "db",
+    },
 }
 
 RUNTIME_PROXY_STATE = {
     "proxy_url": "",
     "use_proxy": False,
 }
+
+RUNTIME_DB_STATE = {
+    "db_sqlite3": True,
+    "db_pymysql": False,
+    "mysql": dict(DEFAULT_JSON_CONF["mysql"]),
+}
+
+_CONFIG_INITIALIZED = False
 
 
 def get_project_dir() -> str:
@@ -46,14 +62,78 @@ def check_proxy_alive(proxy_url: str, timeout: float = 2.0) -> bool:
         return False
 
 
-def load_json_config(base_dir: str = None) -> dict:
+def get_mysql_conn():
+    if not RUNTIME_DB_STATE.get("db_pymysql"):
+        return None
+    try:
+        import pymysql
+        import pymysql.cursors
+    except ImportError:
+        RUNTIME_DB_STATE["db_pymysql"] = False
+        return None
+
+    m_cfg = RUNTIME_DB_STATE.get("mysql") or {}
+    try:
+        return pymysql.connect(
+            host=str(m_cfg.get("host") or "localhost"),
+            user=str(m_cfg.get("user") or "root"),
+            password=str(m_cfg.get("password") or ""),
+            db=str(m_cfg.get("db") or "db"),
+            charset="utf8mb4",
+            autocommit=True,
+            cursorclass=pymysql.cursors.DictCursor,
+        )
+    except Exception:
+        RUNTIME_DB_STATE["db_pymysql"] = False
+        return None
+
+
+def init_mysql_schema(conn) -> bool:
+    if not conn:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """CREATE TABLE IF NOT EXISTS `userbot_bind` (
+                    `platform` enum('vk','tg') NOT NULL DEFAULT 'vk',
+                    `id_user` bigint(20) NOT NULL DEFAULT 0,
+                    `code` varchar(8) NOT NULL DEFAULT '',
+                    `date` int(11) NOT NULL DEFAULT 0,
+                    `id_chat` bigint(20) NOT NULL DEFAULT 0,
+                    `id_duty` bigint(20) NOT NULL DEFAULT 0,
+                    `title` text NOT NULL,
+                    PRIMARY KEY (`platform`, `id_user`, `code`)
+                ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4;"""
+            )
+            cur.execute("SHOW COLUMNS FROM `userbot_bind` LIKE 'platform'")
+            if not cur.fetchone():
+                cur.execute(
+                    "ALTER TABLE `userbot_bind` "
+                    "ADD COLUMN `platform` enum('vk','tg') NOT NULL DEFAULT 'vk' FIRST"
+                )
+        return True
+    except Exception:
+        return False
+
+
+def load_json_config(base_dir: str = None, force: bool = False) -> dict:
+    global _CONFIG_INITIALIZED
+    if _CONFIG_INITIALIZED and not force:
+        return {
+            "proxy_url": RUNTIME_PROXY_STATE["proxy_url"],
+            "use_proxy": RUNTIME_PROXY_STATE["use_proxy"],
+            "db_sqlite3": RUNTIME_DB_STATE["db_sqlite3"],
+            "db_pymysql": RUNTIME_DB_STATE["db_pymysql"],
+            "mysql": dict(RUNTIME_DB_STATE["mysql"]),
+        }
+
     if not base_dir:
         base_dir = get_project_dir()
     conf_path = os.path.join(os.path.abspath(base_dir), "conf.json")
     need_save = False
 
     if not os.path.exists(conf_path):
-        cfg = dict(DEFAULT_JSON_CONF)
+        cfg = json.loads(json.dumps(DEFAULT_JSON_CONF))
         need_save = True
     else:
         try:
@@ -63,11 +143,17 @@ def load_json_config(base_dir: str = None) -> dict:
                 raise ValueError("conf.json должен содержать JSON-объект")
         except Exception as e:
             print(f"⚠️ Ошибка чтения conf.json ({e}) — файл не перезаписан")
-            return dict(RUNTIME_PROXY_STATE)
+            return {
+                "proxy_url": RUNTIME_PROXY_STATE["proxy_url"],
+                "use_proxy": RUNTIME_PROXY_STATE["use_proxy"],
+                "db_sqlite3": RUNTIME_DB_STATE["db_sqlite3"],
+                "db_pymysql": RUNTIME_DB_STATE["db_pymysql"],
+                "mysql": dict(RUNTIME_DB_STATE["mysql"]),
+            }
 
     for k, v in DEFAULT_JSON_CONF.items():
         if k not in cfg:
-            cfg[k] = v
+            cfg[k] = json.loads(json.dumps(v)) if isinstance(v, dict) else v
             need_save = True
 
     proxy_url = str(cfg.get("proxy_url") or DEFAULT_JSON_CONF["proxy_url"]).strip()
@@ -81,10 +167,55 @@ def load_json_config(base_dir: str = None) -> dict:
             cfg["use_proxy"] = False
             need_save = True
 
-    ordered_cfg = {
+    db_sqlite3 = True
+    if not bool(cfg.get("db_sqlite3", True)):
+        cfg["db_sqlite3"] = True
+        need_save = True
+
+    db_pymysql = bool(cfg.get("db_pymysql", False))
+    raw_mysql = cfg.get("mysql") if isinstance(cfg.get("mysql"), dict) else {}
+    mysql_cfg = {}
+    for mk, mv in DEFAULT_JSON_CONF["mysql"].items():
+        mysql_cfg[mk] = str(raw_mysql.get(mk, mv)) if raw_mysql.get(mk) is not None else mv
+        if mk not in raw_mysql:
+            need_save = True
+    for mk, mv in raw_mysql.items():
+        if mk not in mysql_cfg:
+            mysql_cfg[mk] = mv
+
+    RUNTIME_PROXY_STATE.update({
+        "proxy_url": proxy_url if use_proxy else "",
+        "use_proxy": use_proxy,
+    })
+    RUNTIME_DB_STATE.update({
+        "db_sqlite3": db_sqlite3,
+        "db_pymysql": db_pymysql,
+        "mysql": dict(mysql_cfg),
+    })
+
+    if db_pymysql:
+        conn = get_mysql_conn()
+        if conn and init_mysql_schema(conn):
+            print("✅ MySQL")
+            conn.close()
+        else:
+            if conn:
+                conn.close()
+            db_pymysql = False
+            cfg["db_pymysql"] = False
+            RUNTIME_DB_STATE["db_pymysql"] = False
+            need_save = True
+
+    ordered_cfg = {}
+    if "api_http" in cfg:
+        ordered_cfg["api_http"] = str(cfg["api_http"]).strip()
+    ordered_cfg.update({
         "proxy_url": proxy_url,
         "use_proxy": use_proxy,
-    }
+        "db_sqlite3": db_sqlite3,
+        "db_pymysql": db_pymysql,
+        "mysql": mysql_cfg,
+    })
     for k, v in cfg.items():
         if k not in ordered_cfg:
             ordered_cfg[k] = v
@@ -93,10 +224,7 @@ def load_json_config(base_dir: str = None) -> dict:
         with open(conf_path, "w", encoding="utf-8") as f:
             json.dump(ordered_cfg, f, ensure_ascii=False, indent="\t")
 
-    RUNTIME_PROXY_STATE.update({
-        "proxy_url": proxy_url if use_proxy else "",
-        "use_proxy": use_proxy,
-    })
+    _CONFIG_INITIALIZED = True
     return ordered_cfg
 
 
